@@ -1,5 +1,7 @@
-﻿import os
+import os
 import subprocess
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     ApplicationBuilder,
@@ -11,6 +13,18 @@ from telegram.ext import (
 
 TOKEN = os.getenv("TOKEN")
 user_files = {}
+
+# Lightweight health-check server so Render marks the Web Service as Live
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Bot is alive")
+
+def start_health_server():
+    port = int(os.getenv("PORT", 10000))
+    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    server.serve_forever()
 
 async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.message
@@ -26,7 +40,6 @@ async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await file.download_to_drive(input_path)
     user_files[message.from_user.id] = input_path
 
-    # Resolution chooser buttons
     keyboard = [
         [InlineKeyboardButton("360p", callback_data="res_360"),
          InlineKeyboardButton("480p", callback_data="res_480")],
@@ -56,7 +69,6 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await query.edit_message_text(f"🗜️ Compressing video to {choice.split('_')[1]}p using FFmpeg...")
 
-    # FFmpeg command for scaling and compression
     ffmpeg_cmd = [
         "ffmpeg", "-y", "-i", input_path,
         "-vf", scale_filter,
@@ -71,7 +83,6 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     with open(output_path, "rb") as compressed_file:
         await context.bot.send_video(chat_id=query.message.chat_id, video=compressed_file)
 
-    # Clean up files
     os.remove(input_path)
     os.remove(output_path)
     del user_files[user_id]
@@ -80,6 +91,9 @@ def main():
     if not TOKEN:
         print("Error: TOKEN environment variable not found!")
         return
+
+    # Start dummy web server in background thread for Render
+    threading.Thread(target=start_health_server, daemon=True).start()
         
     app = ApplicationBuilder().token(TOKEN).build()
     app.add_handler(MessageHandler(filters.VIDEO | filters.Document.VIDEO, handle_video))
@@ -90,4 +104,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
